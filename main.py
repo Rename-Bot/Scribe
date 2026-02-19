@@ -52,7 +52,6 @@ class Scribe(commands.Bot):
         super().__init__(command_prefix="!", intents=intents)
 
     async def setup_hook(self):
-        # This makes slash commands appear in Discord
         await self.tree.sync()
 
 bot = Scribe()
@@ -63,7 +62,6 @@ async def apply_scribe_style(member):
     guild_id = str(member.guild.id)
     if guild_id not in config: return
 
-    # Sort roles to find the highest configured one
     for role in reversed(member.roles):
         role_id = str(role.id)
         if role_id in config[guild_id]:
@@ -79,9 +77,13 @@ async def apply_scribe_style(member):
                 except discord.Forbidden: pass
             return
 
+    if member.nick is not None:
+        try: await member.edit(nick=None)
+        except: pass
+
 # --- 6. SLASH COMMANDS ---
-@bot.tree.command(name="setrole", description="Assign a font and prefix to a role")
-@app_commands.describe(role="The role to target", font="Font style (script, medieval, asian, etc)", prefix="Emoji or text")
+@bot.tree.command(name="setrole", description="Assign a font and prefix to a role and update all members")
+@app_commands.describe(role="The role to target", font="Font style", prefix="Emoji or text")
 async def setrole(interaction: discord.Interaction, role: discord.Role, font: str, prefix: str = ""):
     if not interaction.user.guild_permissions.administrator:
         return await interaction.response.send_message("❌ Admin only!", ephemeral=True)
@@ -89,13 +91,44 @@ async def setrole(interaction: discord.Interaction, role: discord.Role, font: st
     if font.lower() not in FONTS:
         return await interaction.response.send_message(f"❌ Invalid font. Use `/listfonts`.", ephemeral=True)
 
+    await interaction.response.defer(ephemeral=True) # Give the bot time to process everyone
+
     config = load_config()
     gid = str(interaction.guild.id)
     if gid not in config: config[gid] = {}
     
     config[gid][str(role.id)] = {"font": font.lower(), "prefix": prefix}
     save_config(config)
-    await interaction.response.send_message(f"✅ Role **{role.name}** updated!")
+
+    # MASS UPDATE: Loop through every member in the server immediately
+    updated_count = 0
+    for member in interaction.guild.members:
+        if role in member.roles:
+            await apply_scribe_style(member)
+            updated_count += 1
+    
+    await interaction.followup.send(f"✅ Role **{role.name}** updated! Refreshed **{updated_count}** members.")
+
+@bot.tree.command(name="removerole", description="Remove styling from a specific role")
+async def removerole(interaction: discord.Interaction, role: discord.Role):
+    if not interaction.user.guild_permissions.administrator:
+        return await interaction.response.send_message("❌ Admin only!", ephemeral=True)
+
+    config = load_config()
+    gid = str(interaction.guild.id)
+    
+    if gid in config and str(role.id) in config[gid]:
+        del config[gid][str(role.id)]
+        save_config(config)
+        
+        # Reset nicknames for people with that role
+        for member in interaction.guild.members:
+            if role in member.roles:
+                await apply_scribe_style(member)
+        
+        await interaction.response.send_message(f"🗑️ Removed styling from **{role.name}** and reset member names.")
+    else:
+        await interaction.response.send_message("❌ That role isn't configured.", ephemeral=True)
 
 @bot.tree.command(name="listfonts", description="Show all available fonts")
 async def listfonts(interaction: discord.Interaction):
