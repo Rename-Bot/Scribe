@@ -14,9 +14,8 @@ def home(): return "Scribe is online!"
 def run(): app.run(host='0.0.0.0', port=8080)
 def keep_alive(): Thread(target=run).start()
 
-# --- 2. CONFIGURATION PERSISTENCE ---
-# Stores settings in a file so they don't disappear when the bot restarts
-DATA_FILE = "server_config.json"
+# --- 2. DATABASE LOGIC ---
+DATA_FILE = "scribe_config.json"
 
 def load_config():
     if os.path.exists(DATA_FILE):
@@ -30,7 +29,7 @@ def save_config(config):
 FONTS = {
     "script": lambda t: t.translate(str.maketrans(
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
-        "𝓐𝓑𝓒𝓓𝓔𝕱𝓖𝓗𝓘𝓙𝓚𝓛𝓜𝓝𝓞𝓟𝓠𝓡𝓢𝓣𝓤𝓥𝓦𝓧𝓨𝓩𝓪𝓫𝓬𝓭𝓮𝓯𝓰𝓱𝓲𝓳𝓴𝓵𝓶𝓷𝓸𝓹𝓺𝓻𝓼𝓽𝓾𝓿𝔀𝔁𝔂𝔃")),
+        "𝓐𝓑𝓒𝓓𝓔𝓕𝓖𝓗𝓘𝓙𝓚𝓛𝓜𝓝𝓞𝓟𝓠𝓡𝓢𝓣𝓤𝓥𝓦𝓧𝓨𝓩𝓪𝓫𝓬𝓭𝓮𝓯𝓰𝓱𝓲𝓳𝓴𝓵𝓶𝓷𝓸𝓹𝓺𝓻𝓼𝓽𝓾𝓿𝔀𝔁𝔂𝔃")),
     "medieval": lambda t: t.translate(str.maketrans(
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
         "𝕬𝕭𝕮𝕯𝕰𝕱𝕲𝕳𝕴𝕵𝕶𝕷𝕸𝕹𝕺𝕻𝕼𝕽𝕾𝕿𝖀𝖁𝖂𝖃𝖄𝖅𝖆𝖇𝖈𝖉𝖊𝖋𝖌𝖍𝖎𝖏𝖐𝖑𝖒𝖓𝖔𝖕𝖖𝖗𝖘𝖙𝖚𝖛𝖜𝖝𝖞𝖟")),
@@ -45,65 +44,66 @@ FONTS = {
         "ⒶⒷⒸⒹⒺⒻⒼⒽⒾⒿⓀⓁⓂⓃⓄⓅⓆⓇⓈⓉⓊⓋⓌⓍⓎⓏⓐⓑⓒⓓⓔⓕⓖⓗⓘⓙⓚⓛⓜⓝⓞⓟⓠⓡⓢⓣⓤⓥⓦⓧⓨⓩ"))
 }
 
-# --- 4. BOT SETUP ---
-class ScribeBot(commands.Bot):
+# --- 4. BOT CLASS ---
+class Scribe(commands.Bot):
     def __init__(self):
         intents = discord.Intents.default()
         intents.members = True
         super().__init__(command_prefix="!", intents=intents)
 
     async def setup_hook(self):
-        await self.tree.sync() # Syncs slash commands
+        # This makes slash commands appear in Discord
+        await self.tree.sync()
 
-bot = ScribeBot()
+bot = Scribe()
 
 # --- 5. LOGIC ENGINE ---
 async def apply_scribe_style(member):
     config = load_config()
     guild_id = str(member.guild.id)
-    
     if guild_id not in config: return
 
-    # Sort member roles by position
+    # Sort roles to find the highest configured one
     for role in reversed(member.roles):
         role_id = str(role.id)
         if role_id in config[guild_id]:
-            settings = config[guild_id][role_id]
+            data = config[guild_id][role_id]
             base_name = member.global_name or member.name
             
-            font_type = settings.get("font")
-            prefix = settings.get("prefix", "")
-            
-            new_name = FONTS[font_type](base_name) if font_type in FONTS else base_name
-            final_nick = f"{prefix}{new_name}"[:32]
+            font_func = FONTS.get(data['font'])
+            new_name = font_func(base_name) if font_func else base_name
+            final_nick = f"{data['prefix']}{new_name}"[:32]
 
             if member.nick != final_nick:
                 try: await member.edit(nick=final_nick)
-                except: pass
+                except discord.Forbidden: pass
             return
 
-# --- 6. COMMANDS ---
-@bot.tree.command(name="setrole", description="Configure a role's font and prefix")
-@app_commands.describe(role="The role to style", font="The font style", prefix="Emoji or text prefix")
+# --- 6. SLASH COMMANDS ---
+@bot.tree.command(name="setrole", description="Assign a font and prefix to a role")
+@app_commands.describe(role="The role to target", font="Font style (script, medieval, asian, etc)", prefix="Emoji or text")
 async def setrole(interaction: discord.Interaction, role: discord.Role, font: str, prefix: str = ""):
     if not interaction.user.guild_permissions.administrator:
-        await interaction.response.send_message("Admin only!", ephemeral=True)
-        return
+        return await interaction.response.send_message("❌ Admin only!", ephemeral=True)
 
-    if font not in FONTS and font != "none":
-        await interaction.response.send_message(f"Invalid font. Choose: {', '.join(FONTS.keys())}", ephemeral=True)
-        return
+    if font.lower() not in FONTS:
+        return await interaction.response.send_message(f"❌ Invalid font. Use `/listfonts`.", ephemeral=True)
 
     config = load_config()
-    guild_id = str(interaction.guild.id)
-    if guild_id not in config: config[guild_id] = {}
+    gid = str(interaction.guild.id)
+    if gid not in config: config[gid] = {}
     
-    config[guild_id][str(role.id)] = {"font": font, "prefix": prefix}
+    config[gid][str(role.id)] = {"font": font.lower(), "prefix": prefix}
     save_config(config)
-    
-    await interaction.response.send_message(f"✅ Role **{role.name}** is now set to **{font}** style!")
+    await interaction.response.send_message(f"✅ Role **{role.name}** updated!")
 
-# --- 7. EVENTS ---
+@bot.tree.command(name="listfonts", description="Show all available fonts")
+async def listfonts(interaction: discord.Interaction):
+    sample = "Scribe"
+    text = "\n".join([f"**{name}**: {func(sample)}" for name, func in FONTS.items()])
+    await interaction.response.send_message(f"📜 **Available Fonts:**\n{text}")
+
+# --- 7. AUTOMATION ---
 @bot.event
 async def on_member_update(before, after):
     if before.roles != after.roles: await apply_scribe_style(after)
